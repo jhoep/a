@@ -4855,7 +4855,7 @@ def build_help_embed():
               '`/antialt activar|desactivar|estado|permitir|quitar_permiso`',
         inline=False,
     )
-    embed.add_field(name='Defensa con humor', value='`>>bardealo @user` o `jarvis bardealo` — me defiendo con humor usando lo que ha escrito esa persona en el servidor (un parrafo de burla con sus propios mensajes), sin insultos graves, y le pongo un apodo temporal de 30 segundos que se restaura solo. Tambien sirve respondiendo a su mensaje.', inline=False)
+    embed.add_field(name='Humor entre amigos', value='`>>bardealo @user` o `jarvis bardealo` — roast amistoso con humor y apodo temporal. `jarvis bardea a todos` — un solo roast general para el grupo, sin mencionar ni cambiar el apodo de nadie.', inline=False)
     embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
     embed.add_field(name='Voice Jail', value='`/voicejail` `/voicejailstatus` `/voicejailremove` `/voicejailclear`', inline=False)
     embed.add_field(name='Anti-spam', value='`/borrar_mensajes_persona` — Borra automaticamente los mensajes futuros de alguien', inline=False)
@@ -5287,6 +5287,15 @@ _tempnick_resumed = False
 BARDEAR_COOLDOWN = {}
 BARDEAR_NICK_SECS = 30
 BARDEAR_NICK_PREFIX = 'Rendido ante '   # + nombre de quien dio la orden (maximo 32 caracteres en total)
+BARDEAR_GROUP_REQUEST = re.compile(
+    r'^(?:bardea|bardear|bardeen)\s+(?:a\s+)?'
+    r'(?:todos|todo el mundo|todo el servidor|todo el server|el servidor|el server)$'
+)
+BARDEAR_GROUP_LINES = [
+    'Los demás del servidor tienen tanta coordinación que, si les dan una misión en equipo, primero se ponen de acuerdo en quién no leyó las instrucciones. Caóticos profesionales; se les quiere, pero el tutorial ya pidió vacaciones.',
+    'El resto del servidor genera más notificaciones que contexto: cada conversación empieza en una temporada distinta. Desorden premium y memoria de pez; igual se les quiere, aunque organizarse les parezca contenido de pago.',
+    'Los demás del grupo son como veinte pestañas abiertas discutiendo cuál reproduce música. Caos con Wi-Fi y confianza de equipo campeón; juntos parecen una actualización que nadie pidió.',
+]
 BARDEAR_FALLBACKS = [
     'Tranqui, yo solo me defiendo. Si quieres paz, avisa.',
     'Yo solo respondo con humor, nada personal. Respira y seguimos.',
@@ -5344,6 +5353,18 @@ BARDEAR_BLOCK = {
     'maricon', 'puta', 'puto', 'perra', 'zorra',
     'nigger', 'nigga', 'retrasado', 'mongolico', 'subnormal',
 }
+
+
+def is_group_bardear_request(text):
+    return bool(BARDEAR_GROUP_REQUEST.fullmatch(normalize_for_compare(text or '').strip()))
+
+
+def bardear_group_embed(guild):
+    return simple_embed(
+        f'Roast amistoso al resto de {guild.name}'[:256],
+        pick(BARDEAR_GROUP_LINES),
+        0x9b59b6,
+    )
 
 
 def local_roast(member, history, said):
@@ -7784,6 +7805,10 @@ async def handle_quick_replies(ctx):
     nt = normalize_for_compare(text)
     nwords = len(nt.split())
 
+    if is_group_bardear_request(text):
+        await msg.reply(embed=bardear_group_embed(ctx.guild))
+        return True
+
     # calculadora (solo expresiones numericas puras: "cuanto es 5 euros en pesos" ya no se confunde con una cuenta)
     calc = re.match(r'^(?:cu[a\u00e1]nto\s*es|cu[a\u00e1]nto\s*da|calcula|hazme\s*una\s*cuenta)\s+(.+)', lower)
     if calc and re.fullmatch(r'[0-9+\-*/().,^%\s]+', calc.group(1).strip()) and re.search(r'\d', calc.group(1)):
@@ -8557,6 +8582,8 @@ async def handle_command(message: discord.Message):
     if cmd in ('bardealo', 'bardea', 'bardear'):
         if str(message.author.id) not in JARVIS_WHITELIST:
             return await message.reply('Solo la whitelist de Jarvis puede usar este comando.')
+        if is_group_bardear_request(message.content[len(PREFIX):].strip()):
+            return await message.reply(embed=bardear_group_embed(guild))
         ctx = JarvisCtx(message=message, guild=guild, author=message.author, me=guild.me,
                         text=message.content[len(PREFIX):].strip(), norm=message.content[len(PREFIX):].strip().lower())
         intent = Intent(action='bardear', source='regex', explicit=True,
