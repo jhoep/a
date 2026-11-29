@@ -3905,14 +3905,32 @@ async def safe_act(coro):
 async def send_results(send, results):
     embeds = [r for r in results if isinstance(r, discord.Embed)][:10]
     texts = [str(r) for r in results if r is not None and not isinstance(r, discord.Embed)]
-    kwargs = {}
+    content = None
     if texts:
-        kwargs['content'] = '\n'.join(texts)[:1900]
-    if embeds:
-        kwargs['embeds'] = embeds
-    if kwargs:
-        return await send(**kwargs)
-    return None
+        content = '\n'.join(texts)[:1900]
+    if not embeds:
+        return await send(content=content) if content else None
+
+    batches = []
+    batch = []
+    batch_size = 0
+    for embed in embeds:
+        embed_size = len(embed)
+        if batch and (len(batch) >= 10 or batch_size + embed_size > 5900):
+            batches.append(batch)
+            batch, batch_size = [], 0
+        batch.append(embed)
+        batch_size += embed_size
+    if batch:
+        batches.append(batch)
+
+    result = None
+    for index, batch in enumerate(batches):
+        kwargs = {'embeds': batch}
+        if index == 0 and content:
+            kwargs['content'] = content
+        result = await send(**kwargs)
+    return result
 
 
 # ------------------------------------------------------------------- confirmacion --
@@ -3955,7 +3973,14 @@ class ConfirmView(discord.ui.View):
         if not embeds and not content:
             content = 'Hecho.'
         try:
-            await interaction.edit_original_response(content=content, embeds=embeds, view=None)
+            if len(embeds) > 1 and sum(len(embed) for embed in embeds) > 5900:
+                await interaction.edit_original_response(
+                    content=content, embed=embeds[0], view=None,
+                )
+                for embed in embeds[1:]:
+                    await interaction.followup.send(embed=embed)
+            else:
+                await interaction.edit_original_response(content=content, embeds=embeds, view=None)
         except Exception as e:
             print(f'[Jarvis] No pude editar el mensaje de confirmacion: {e}')
 
