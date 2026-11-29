@@ -2747,7 +2747,7 @@ def _ai_provider_order(task):
 def _ai_model(provider, task):
     if provider == 'gemini':
         env_name = 'GEMINI_INTENT_MODEL' if task == 'intent' else 'GEMINI_CHAT_MODEL'
-        return os.environ.get(env_name, 'gemini-2.5-flash').strip() or 'gemini-2.5-flash'
+        return os.environ.get(env_name, 'gemini-3.6-flash').strip() or 'gemini-3.6-flash'
     env_name = 'JARVIS_INTENT_MODEL' if task == 'intent' else 'JARVIS_CHAT_MODEL'
     default = 'openai/gpt-oss-120b'
     return os.environ.get(env_name, default).strip() or default
