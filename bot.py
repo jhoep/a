@@ -32,6 +32,11 @@ import aiohttp
 # ============================================================================
 DISCORD_TOKEN   = (os.environ.get('DISCORD_TOKEN') or '').strip() or None
 GROQ_API_KEY    = os.environ.get('GROQ_API_KEY')
+GEMINI_API_KEY  = (os.environ.get('GEMINI_API_KEY') or '').strip() or None
+# auto elige por tipo de tarea y disponibilidad; tambien se puede fijar a groq o gemini.
+JARVIS_AI_PROVIDER = (os.environ.get('JARVIS_AI_PROVIDER', 'auto') or 'auto').strip().lower()
+if JARVIS_AI_PROVIDER not in ('auto', 'groq', 'gemini'):
+    raise ValueError('JARVIS_AI_PROVIDER debe ser auto, groq o gemini.')
 OWNER_ID        = os.environ.get('OWNER_ID', '596764844791824417')
 OWNER_ALIAS     = os.environ.get('OWNER_NAME', 'Kyo').strip() or 'Kyo'
 PREFIX          = '>>'
@@ -2682,10 +2687,11 @@ def not_found(uid):
 
 
 # ============================================================================
-# GROQ
+# PROVEEDORES DE IA
 # ============================================================================
 GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
-groq_down_until = 0.0   # si Groq nos limita (429), la IA se pausa hasta este momento y se usan los patrones
+GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+AI_PROVIDER_DOWN_UNTIL = {}
 
 JARVIS_TRIGGER = re.compile(r'^jarvis\b[,;:.\s]*', re.IGNORECASE)
 JARVIS_SEARCH_PAT = re.compile(
@@ -2710,7 +2716,55 @@ SYSTEM_PROMPT = (
 
 
 def ai_available():
-    return bool(GROQ_API_KEY) and time.time() >= groq_down_until
+    return any(
+        _provider_configured(provider) and time.time() >= AI_PROVIDER_DOWN_UNTIL.get(provider, 0)
+        for provider in ('groq', 'gemini')
+        if JARVIS_AI_PROVIDER in ('auto', provider)
+    )
+
+
+def _provider_configured(provider):
+    return bool(GROQ_API_KEY) if provider == 'groq' else bool(GEMINI_API_KEY)
+
+
+def _ai_provider_order(task):
+    if JARVIS_AI_PROVIDER != 'auto':
+        providers = [JARVIS_AI_PROVIDER]
+    else:
+        # Groq responde rapido a la salida JSON; Gemini se prioriza para charla abierta.
+        providers = ['groq', 'gemini'] if task == 'intent' else ['gemini', 'groq']
+    available = [
+        provider for provider in providers
+        if _provider_configured(provider) and time.time() >= AI_PROVIDER_DOWN_UNTIL.get(provider, 0)
+    ]
+    if available:
+        return available
+    # Si todos estan temporalmente pausados, intentar primero el que se recupera antes.
+    configured = [provider for provider in providers if _provider_configured(provider)]
+    return sorted(configured, key=lambda provider: AI_PROVIDER_DOWN_UNTIL.get(provider, 0))
+
+
+def _ai_model(provider, task):
+    if provider == 'gemini':
+        env_name = 'GEMINI_INTENT_MODEL' if task == 'intent' else 'GEMINI_CHAT_MODEL'
+        return os.environ.get(env_name, 'gemini-2.5-flash').strip() or 'gemini-2.5-flash'
+    env_name = 'JARVIS_INTENT_MODEL' if task == 'intent' else 'JARVIS_CHAT_MODEL'
+    default = 'openai/gpt-oss-120b'
+    return os.environ.get(env_name, default).strip() or default
+
+
+def _pause_ai_provider(provider, seconds=30):
+    AI_PROVIDER_DOWN_UNTIL[provider] = time.time() + seconds
+
+
+def _pause_ai_provider_from_response(provider, response):
+    seconds = 30
+    if response.status == 429:
+        try:
+            seconds = min(max(float(response.headers.get('retry-after', 20)), 5.0), 120.0)
+        except ValueError:
+            seconds = 20
+    _pause_ai_provider(provider, seconds)
 
 
 def extract_json(raw):
@@ -2730,78 +2784,138 @@ def extract_json(raw):
 
 
 async def ask_groq(prompt, use_search=False, system=None, max_tokens=600, low_effort=False, temperature=0.7):
-    if not GROQ_API_KEY:
-        return 'No hay GROQ_API_KEY configurada.'
+    providers = _ai_provider_order('chat')
+    if not providers:
+        return 'No hay proveedores de IA configurados. Define GROQ_API_KEY o GEMINI_API_KEY.'
     sys_content = system or SYSTEM_PROMPT
-    chat_model = os.environ.get('JARVIS_CHAT_MODEL', 'openai/gpt-oss-120b')
-    extra = {'reasoning_effort': 'low'} if (low_effort and 'gpt-oss' in chat_model) else {}
     if use_search:
         sys_content += ' El usuario quiere info actualizada. Si tu info podria estar desactualizada, mencionalo.'
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                GROQ_URL,
-                headers={'Authorization': f'Bearer {GROQ_API_KEY}', 'Content-Type': 'application/json'},
-                json={
-                    'model': chat_model,
-                    'messages': [
-                        {'role': 'system', 'content': sys_content},
-                        {'role': 'user', 'content': prompt},
-                    ],
-                    'max_tokens': max_tokens, 'temperature': temperature,
-                    **extra,
-                },
-            ) as res:
-                if res.status == 429:
-                    return 'Demasiadas peticiones. Intenta en unos segundos.'
-                if res.status != 200:
-                    return f'Error de Groq: {res.status}'
-                data = await res.json()
-                choices = data.get('choices') or []
-                if choices:
-                    return (choices[0].get('message', {}).get('content') or '').strip() or 'Sin respuesta de Groq.'
-                return 'Sin respuesta de Groq.'
-    except Exception as e:
-        return f'Error contactando Groq: {e}'
+    errors = []
+    for provider in providers:
+        model = _ai_model(provider, 'chat')
+        try:
+            timeout = aiohttp.ClientTimeout(total=35)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                if provider == 'groq':
+                    extra = {'reasoning_effort': 'low'} if (low_effort and 'gpt-oss' in model) else {}
+                    async with session.post(
+                        GROQ_URL,
+                        headers={'Authorization': f'Bearer {GROQ_API_KEY}', 'Content-Type': 'application/json'},
+                        json={
+                            'model': model,
+                            'messages': [
+                                {'role': 'system', 'content': sys_content},
+                                {'role': 'user', 'content': prompt},
+                            ],
+                            'max_tokens': max_tokens, 'temperature': temperature,
+                            **extra,
+                        },
+                    ) as res:
+                        if res.status == 429 or res.status >= 500:
+                            _pause_ai_provider_from_response(provider, res)
+                        if res.status != 200:
+                            detail = (await res.text())[:300]
+                            errors.append(f'{provider}: HTTP {res.status}')
+                            print(f'[IA:{provider}] HTTP {res.status}: {detail}')
+                            continue
+                        data = await res.json()
+                    choices = data.get('choices') or []
+                    answer = (choices[0].get('message', {}).get('content') or '').strip() if choices else ''
+                else:
+                    payload = {
+                        'systemInstruction': {'parts': [{'text': sys_content}]},
+                        'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
+                        'generationConfig': {'maxOutputTokens': max_tokens, 'temperature': temperature},
+                    }
+                    async with session.post(
+                        GEMINI_URL.format(model=model),
+                        headers={'x-goog-api-key': GEMINI_API_KEY, 'Content-Type': 'application/json'},
+                        json=payload,
+                    ) as res:
+                        if res.status == 429 or res.status >= 500:
+                            _pause_ai_provider_from_response(provider, res)
+                        if res.status != 200:
+                            detail = (await res.text())[:300]
+                            errors.append(f'{provider}: HTTP {res.status}')
+                            print(f'[IA:{provider}] HTTP {res.status}: {detail}')
+                            continue
+                        data = await res.json()
+                    candidates = data.get('candidates') or []
+                    parts = ((candidates[0].get('content') or {}).get('parts') or []) if candidates else []
+                    answer = ''.join(part.get('text', '') for part in parts).strip()
+                if answer:
+                    return answer
+                errors.append(f'{provider}: respuesta vacia')
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            _pause_ai_provider(provider)
+            errors.append(f'{provider}: {type(e).__name__}')
+            print(f'[IA:{provider}] Error de conexion: {e}')
+    if any(error.startswith('groq: HTTP 429') or error.startswith('gemini: HTTP 429') for error in errors):
+        return 'Demasiadas peticiones de IA. Intenta en unos segundos.'
+    return f'Error de IA: {"; ".join(errors) or "sin respuesta"}'
 
 
 async def groq_json(system, user, max_tokens=500, temperature=0.15):
-    """Llama a Groq pidiendo un objeto JSON. Devuelve un dict, o None si algo falla."""
-    global groq_down_until
+    """Llama al proveedor elegido para interpretar una orden. Devuelve un dict o None."""
     if not ai_available():
         return None
-    payload = {
-        'model': JARVIS_INTENT_MODEL,
-        'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
-        'max_tokens': max_tokens,
-        'temperature': temperature,
-        'response_format': {'type': 'json_object'},
-    }
-    try:
-        timeout = aiohttp.ClientTimeout(total=25)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                GROQ_URL,
-                headers={'Authorization': f'Bearer {GROQ_API_KEY}', 'Content-Type': 'application/json'},
-                json=payload,
-            ) as res:
-                if res.status == 429 or res.status >= 500:
-                    try:
-                        retry = float(res.headers.get('retry-after', 20))
-                    except ValueError:
-                        retry = 20.0
-                    groq_down_until = time.time() + min(max(retry, 5.0), 120.0)
-                    print(f'[Groq] HTTP {res.status}: IA en pausa {int(groq_down_until - time.time())}s (uso patrones)')
-                    return None
-                if res.status != 200:
-                    print(f'[Groq] HTTP {res.status}: {(await res.text())[:300]}')
-                    return None
-                data = await res.json()
-        content = ((data.get('choices') or [{}])[0].get('message') or {}).get('content') or ''
-        return extract_json(content)
-    except Exception as e:
-        print(f'[Groq] Error: {e}')
-        return None
+    for provider in _ai_provider_order('intent'):
+        model = _ai_model(provider, 'intent')
+        try:
+            timeout = aiohttp.ClientTimeout(total=25)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                if provider == 'groq':
+                    payload = {
+                        'model': model,
+                        'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
+                        'max_tokens': max_tokens,
+                        'temperature': temperature,
+                        'response_format': {'type': 'json_object'},
+                    }
+                    async with session.post(
+                        GROQ_URL,
+                        headers={'Authorization': f'Bearer {GROQ_API_KEY}', 'Content-Type': 'application/json'},
+                        json=payload,
+                    ) as res:
+                        if res.status == 429 or res.status >= 500:
+                            _pause_ai_provider_from_response(provider, res)
+                        if res.status != 200:
+                            print(f'[IA:{provider}] HTTP {res.status}: {(await res.text())[:300]}')
+                            continue
+                        data = await res.json()
+                    content = ((data.get('choices') or [{}])[0].get('message') or {}).get('content') or ''
+                else:
+                    payload = {
+                        'systemInstruction': {'parts': [{'text': system}]},
+                        'contents': [{'role': 'user', 'parts': [{'text': user}]}],
+                        'generationConfig': {
+                            'maxOutputTokens': max_tokens,
+                            'temperature': temperature,
+                            'responseMimeType': 'application/json',
+                        },
+                    }
+                    async with session.post(
+                        GEMINI_URL.format(model=model),
+                        headers={'x-goog-api-key': GEMINI_API_KEY, 'Content-Type': 'application/json'},
+                        json=payload,
+                    ) as res:
+                        if res.status == 429 or res.status >= 500:
+                            _pause_ai_provider_from_response(provider, res)
+                        if res.status != 200:
+                            print(f'[IA:{provider}] HTTP {res.status}: {(await res.text())[:300]}')
+                            continue
+                        data = await res.json()
+                    candidates = data.get('candidates') or []
+                    parts = ((candidates[0].get('content') or {}).get('parts') or []) if candidates else []
+                    content = ''.join(part.get('text', '') for part in parts)
+                parsed = extract_json(content)
+                if parsed is not None:
+                    return parsed
+                print(f'[IA:{provider}] La respuesta de intencion no contiene JSON valido.')
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            _pause_ai_provider(provider)
+            print(f'[IA:{provider}] Error de conexion: {e}')
+    return None
 # ============================================================================
 JARVIS_RESPONSES = {
     'greeting': ['Hola! Que tal estas?', 'Hey! Como va todo?', 'A sus ordenes, jefe. En que puedo ayudarle?', 'Saludos! Aqui Jarvis, listo para servir.'],
@@ -9076,7 +9190,12 @@ async def on_ready():
     await blacklist_boot_sync()
     await blacklist_enforce_all_guilds()
     print(f'Jarvis whitelist: {", ".join(JARVIS_WHITELIST)}')
-    print(f'Jarvis cerebro: IA={"ON" if GROQ_API_KEY else "OFF (solo patrones)"} | modelo={JARVIS_INTENT_MODEL} | '
+    ai_models = ', '.join(
+        f'{provider}={_ai_model(provider, "intent")}/{_ai_model(provider, "chat")}'
+        for provider in ('groq', 'gemini') if _provider_configured(provider)
+    )
+    print(f'Jarvis cerebro: IA={"ON" if ai_available() else "OFF (solo patrones)"} | '
+          f'proveedor={JARVIS_AI_PROVIDER} | modelos={ai_models or "ninguno"} | '
           f'contexto={JARVIS_CONTEXT_MESSAGES} msgs | confirmar_deducidos={"SI" if JARVIS_CONFIRM_INFERRED else "NO"}')
     await client.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name=f'{PREFIX}help | /help'))
     load_reminders(client)

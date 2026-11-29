@@ -163,8 +163,18 @@ def _get_sem():
 
 def _is_ai_error(reply):
     r = (reply or '').strip()
-    return (not r or r.startswith(('Error de Groq', 'Error contactando Groq', 'No hay GROQ_API_KEY'))
-            or r in ('Demasiadas peticiones. Intenta en unos segundos.', 'Sin respuesta de Groq.'))
+    return (
+        not r
+        or r.startswith((
+            'Error de Groq', 'Error contactando Groq', 'No hay GROQ_API_KEY',
+            'Error de IA:', 'No hay proveedores de IA configurados.',
+        ))
+        or r in (
+            'Demasiadas peticiones. Intenta en unos segundos.',
+            'Demasiadas peticiones de IA. Intenta en unos segundos.',
+            'Sin respuesta de Groq.',
+        )
+    )
 
 
 # ----------------------------------------------------------------------------
