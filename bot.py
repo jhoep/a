@@ -2747,7 +2747,7 @@ def _ai_provider_order(task):
 def _ai_model(provider, task):
     if provider == 'gemini':
         env_name = 'GEMINI_INTENT_MODEL' if task == 'intent' else 'GEMINI_CHAT_MODEL'
-        return os.environ.get(env_name, 'gemini-3.6-flash').strip() or 'gemini-3.6-flash'
+        return os.environ.get(env_name, 'gemini-3.5-flash-lite').strip() or 'gemini-3.5-flash-lite'
     env_name = 'JARVIS_INTENT_MODEL' if task == 'intent' else 'JARVIS_CHAT_MODEL'
     default = 'openai/gpt-oss-120b'
     return os.environ.get(env_name, default).strip() or default
@@ -11180,6 +11180,26 @@ jarvis_interacciones.install(sys.modules[__name__])
 
 import jarvis_apps
 jarvis_apps.install(sys.modules[__name__])
+
+_build_help_embed_with_modules = build_help_embed
+
+
+def build_help_embed():
+    embed = _build_help_embed_with_modules()
+    truncated = False
+    while embed.fields and len(embed) > 5900:
+        embed.remove_field(len(embed.fields) - 1)
+        truncated = True
+    if len(embed) > 5900:
+        title_len = len(embed.title or '')
+        embed.description = (embed.description or '')[:max(0, 5800 - title_len)]
+        truncated = True
+    if truncated:
+        note = 'Algunas secciones se omitieron para respetar el limite de Discord.'
+        if len(embed) + len(note) + 1 <= 6000:
+            embed.description = (embed.description or '') + '\n' + note
+    return embed
+
 
 # ============================================================================
 # KEEPALIVE
