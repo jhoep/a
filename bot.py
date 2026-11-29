@@ -4017,7 +4017,12 @@ async def run_target_action(ctx, intent, targets):
     handler = TARGET_HANDLERS[intent.action]
     results = []
     for t in targets:
-        if str(t.id) == str(OWNER_ID):
+        owner_removing_own_role = (
+            intent.action == 'role_remove'
+            and str(ctx.author.id) == str(OWNER_ID)
+            and str(t.id) == str(OWNER_ID)
+        )
+        if str(t.id) == str(OWNER_ID) and not owner_removing_own_role:
             results.append('No puedo hacerle eso al owner del bot.')
             continue
         results.append(await safe_act(handler(ctx, t, intent)))
