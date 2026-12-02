@@ -819,7 +819,20 @@ def _has_jarvis_access(user_id, guild_id):
     user_id, guild_id = str(user_id), str(guild_id)
     return user_id == str(OWNER_ID) or (
         not _is_guild_wl_blocked(user_id, guild_id)
-        and _is_jarvis_whitelisted_here(user_id, guild_id)
+        and (
+            _is_jarvis_whitelisted_here(user_id, guild_id)
+            or user_id in JARVIS_WL_FAKE.get(guild_id, set())
+        )
+    )
+
+
+def _is_fake_wl_user(user_id, guild_id):
+    user_id, guild_id = str(user_id), str(guild_id)
+    return (
+        user_id != str(OWNER_ID)
+        and not _is_guild_wl_blocked(user_id, guild_id)
+        and not _is_jarvis_whitelisted_here(user_id, guild_id)
+        and user_id in JARVIS_WL_FAKE.get(guild_id, set())
     )
 
 
@@ -4102,6 +4115,16 @@ class ConfirmView(discord.ui.View):
         await interaction.response.edit_message(content='Cancelado, no hice nada.', embed=None, view=None)
 
 
+class FakeWhitelistApprovalView(ConfirmView):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if str(interaction.user.id) == str(OWNER_ID):
+            return True
+        await interaction.response.send_message(
+            'Solo el owner del bot puede aprobar esta solicitud.', ephemeral=True,
+        )
+        return False
+
+
 class FakeWhitelistRoleApprovalView(discord.ui.View):
     def __init__(self, guild_id, requester_id, role_id):
         super().__init__(timeout=300)
@@ -4248,6 +4271,33 @@ async def ask_confirmation(ctx, intent, targets):
 
     view = ConfirmView(ctx.author.id, run_cb)
     view.message = await ctx.message.reply(embed=build_confirm_embed(ctx, intent, targets), view=view)
+
+
+async def ask_fake_whitelist_approval(ctx, intent):
+    async def run_cb():
+        if not _is_fake_wl_user(ctx.author.id, ctx.guild.id):
+            return ['La persona ya no tiene whitelist falsa activa en este servidor.']
+        await execute_intent(ctx, intent, owner_approved=True)
+        return ['Solicitud aprobada y procesada.']
+
+    embed = build_confirm_embed(ctx, intent, [])
+    embed.title = 'Solicitud de acción (whitelist falsa)'
+    embed.description = (
+        f'{ctx.author.mention} solicita ejecutar esta acción:\n'
+        f'```{str(ctx.text or "")[:1500]}```'
+    )
+    embed.set_footer(text='Solo el owner puede aprobar o cancelar · expira en 5 minutos')
+    view = FakeWhitelistApprovalView(OWNER_ID, run_cb, timeout=300)
+    view.message = await ctx.message.reply(
+        content=f'<@{OWNER_ID}> Hay una solicitud de acción de whitelist falsa.',
+        embed=embed,
+        view=view,
+        allowed_mentions=discord.AllowedMentions(
+            users=[discord.Object(id=int(OWNER_ID))],
+            roles=False,
+            everyone=False,
+        ),
+    )
 
 
 # --------------------------------------------------------------------- moderacion --
@@ -5045,7 +5095,7 @@ def build_help_embed():
         inline=False,
     )
     embed.add_field(name='Humor entre amigos', value='`>>bardealo @user` o `jarvis bardealo` — roast amistoso con humor y apodo temporal. `jarvis bardea a todos` — un solo roast general para el grupo, sin mencionar ni cambiar el apodo de nadie.', inline=False)
-    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis dale whitelist a @user en el servidor <ID>` — acceso local solo para ese servidor (solo owner).\n`jarvis dale whitelist f @user` / `jarvis quita whitelist f @user` — whitelist falsa: bardeo, apodo propio y solicitud de rol seguro con aprobación del owner.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
+    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis dale whitelist a @user en el servidor <ID>` — acceso local solo para ese servidor (solo owner).\n`jarvis dale whitelist f @user` / `jarvis quita whitelist f @user` — acceso a las funciones de Jarvis; cada acción requiere aprobación del owner, excepto bardear y hablar con Jarvis.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
     embed.add_field(name='Voice Jail', value='`/voicejail` `/voicejailstatus` `/voicejailremove` `/voicejailclear`', inline=False)
     embed.add_field(name='Anti-spam', value='`/borrar_mensajes_persona` — Borra automaticamente los mensajes futuros de alguien', inline=False)
     embed.add_field(name='Backups', value='`/save` — Guardar canales, privacidad/permisos, roles y sus miembros\n`/restore` — Restaurar canales, permisos y asignaciones de roles desde el .json', inline=False)
@@ -7908,14 +7958,14 @@ def make_replier(message):
     return _reply
 
 
-async def execute_chain(ctx, steps):
+async def execute_chain(ctx, steps, owner_approved=False):
     """Orden de varios pasos: si hay algo delicado, se pide UNA confirmacion para toda la cadena
     (el owner del bot no confirma nada)."""
     reply = make_replier(ctx.message)
     if str(ctx.author.id) != OWNER_ID and any(s.action in OWNER_ONLY_ACTIONS for s in steps):
         await reply(content='Eso solo lo puede ordenar el owner del bot.')
         return True
-    risky = str(ctx.author.id) != OWNER_ID and any(
+    risky = not owner_approved and str(ctx.author.id) != OWNER_ID and any(
         s.action in CONFIRM_ACTIONS or s.action in PLAIN_CONFIRM
         or (s.source == 'ai' and s.action in MANAGE_ACTIONS and s.confidence < JARVIS_MIN_CONFIDENCE)
         for s in steps
@@ -7940,7 +7990,7 @@ def apply_mentioned_role(ctx, intent):
             step.role = role_mention
 
 
-async def execute_intent(ctx, intent):
+async def execute_intent(ctx, intent, owner_approved=False):
     """Resuelve personas, aplica protecciones/confirmacion y ejecuta.
     Devuelve False si es un patron ambiguo que mejor se trata como charla normal."""
     msg, act = ctx.message, intent.action
@@ -7954,8 +8004,22 @@ async def execute_intent(ctx, intent):
     if act in OWNER_ONLY_ACTIONS and str(ctx.author.id) != OWNER_ID:
         await reply(content='Eso solo lo puede ordenar el owner del bot.')
         return True
+    if act not in TARGET_HANDLERS and act not in PLAIN_HANDLERS and not intent.chain:
+        return False
+    fake_wl_action = any(
+        step.action in PLAIN_HANDLERS
+        or (step.action in TARGET_HANDLERS and step.action != 'bardear')
+        for step in [intent] + intent.chain
+    )
+    if (
+        not owner_approved
+        and _is_fake_wl_user(ctx.author.id, ctx.guild.id)
+        and fake_wl_action
+    ):
+        await ask_fake_whitelist_approval(ctx, intent)
+        return True
     if intent.chain:
-        return await execute_chain(ctx, [intent] + intent.chain)
+        return await execute_chain(ctx, [intent] + intent.chain, owner_approved=owner_approved)
 
     if act in TARGET_ACTIONS:
         chat = await ctx.get_chat()
@@ -7965,12 +8029,12 @@ async def execute_intent(ctx, intent):
                 return False
             await reply(content=err)
             return True
-        if needs_confirmation(ctx, intent, targets):
+        if not owner_approved and needs_confirmation(ctx, intent, targets):
             await ask_confirmation(ctx, intent, targets)
             return True
         results = await run_target_action(ctx, intent, targets)
     elif act in PLAIN_HANDLERS:
-        if str(ctx.author.id) != OWNER_ID and (
+        if not owner_approved and str(ctx.author.id) != OWNER_ID and (
                 act in PLAIN_CONFIRM
                 or (intent.source == 'ai' and act in MANAGE_ACTIONS and intent.confidence < JARVIS_MIN_CONFIDENCE)):
             await ask_confirmation(ctx, intent, [])
@@ -8096,7 +8160,11 @@ async def jarvis_brain(ctx):
     text = ctx.text
 
     # 1) atajos precisos (sin IA)
-    if not scheduled_request and await handle_quick_replies(ctx):
+    if (
+        not scheduled_request
+        and not _is_fake_wl_user(ctx.author.id, ctx.guild.id)
+        and await handle_quick_replies(ctx)
+    ):
         return True
 
     # 2) orden totalmente explicita (@mencion / ID) -> se ejecuta directo; si no, la IA lee el chat y decide
@@ -8698,7 +8766,7 @@ async def handle_jarvis(message: discord.Message):
         await message.reply('Tu acceso de whitelist de Jarvis está desactivado en este servidor.')
         return True
 
-    fake_user = str(message.author.id) in JARVIS_WL_FAKE.get(str(guild.id), set())
+    fake_user = _is_fake_wl_user(message.author.id, guild.id)
     if fake_user:
         nick_request = re.match(
             r'^\s*(?:cambiate|cambiame|ponete|ponme|poneme|cambia\s+mi|'
@@ -8709,24 +8777,15 @@ async def handle_jarvis(message: discord.Message):
         )
         if nick_request:
             nick = nick_request.group(1).strip()
-            member = message.author
-            bot_member = guild.me
-            if not nick or len(nick) > 32:
-                await message.reply('El apodo debe tener entre 1 y 32 caracteres.')
-            elif member.id == guild.owner_id:
-                await message.reply('No puedo cambiar el apodo del owner del servidor.')
-            elif (
-                bot_member is None
-                or not bot_member.guild_permissions.manage_nicknames
-                or bot_member.top_role <= member.top_role
-            ):
-                await message.reply('No puedo cambiar tu apodo: revisa mi permiso **Manage Nicknames** y la jerarquía de roles.')
-            else:
-                try:
-                    await member.edit(nick=nick, reason='[Whitelist falsa] Apodo propio')
-                    await message.reply(f'Tu apodo ahora es **{nick}**.')
-                except discord.DiscordException as error:
-                    await message.reply(f'No pude cambiar tu apodo: {short_error(error)}')
+            ctx = JarvisCtx(
+                message=message, guild=guild, author=message.author, me=guild.me,
+                text=text, norm=normalize_text(text),
+            )
+            intent = Intent(
+                action='nick', source='regex', explicit=True,
+                targets=[str(message.author.id)], nick=nick,
+            )
+            await execute_intent(ctx, intent)
             return True
 
         role_request = re.match(
@@ -9743,7 +9802,7 @@ async def on_message(message: discord.Message):
             and not (
                 JARVIS_TRIGGER.match(message.content)
                 and (
-                    str(message.author.id) in JARVIS_WHITELIST
+                    _has_jarvis_access(message.author.id, message.guild.id)
                     or _can_bardear(message.author.id, message.guild.id)
                 )
             )):
