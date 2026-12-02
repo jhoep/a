@@ -766,14 +766,17 @@ def _load_guild_wl_users(key):
 
 JARVIS_WL_FAKE = _load_guild_wl_users('fake')
 JARVIS_WL_BLOCKED = _load_guild_wl_users('blocked')
+JARVIS_WL_LOCAL = _load_guild_wl_users('local')
 
 
-def _save_guild_wl_users(fake_users=None, blocked_users=None):
+def _save_guild_wl_users(fake_users=None, blocked_users=None, local_users=None):
     fake_users = JARVIS_WL_FAKE if fake_users is None else fake_users
     blocked_users = JARVIS_WL_BLOCKED if blocked_users is None else blocked_users
+    local_users = JARVIS_WL_LOCAL if local_users is None else local_users
     payload = {
         'fake': {gid: sorted(uids) for gid, uids in fake_users.items() if uids},
         'blocked': {gid: sorted(uids) for gid, uids in blocked_users.items() if uids},
+        'local': {gid: sorted(uids) for gid, uids in local_users.items() if uids},
     }
     temp_file = JARVIS_WL_OVERRIDES_FILE.with_name(JARVIS_WL_OVERRIDES_FILE.name + '.tmp')
     try:
@@ -797,7 +800,8 @@ def _set_guild_wl_user(collection, guild_id, user_id, enabled):
         updated.pop(guild_id, None)
     fake_users = updated if collection is JARVIS_WL_FAKE else JARVIS_WL_FAKE
     blocked_users = updated if collection is JARVIS_WL_BLOCKED else JARVIS_WL_BLOCKED
-    _save_guild_wl_users(fake_users, blocked_users)
+    local_users = updated if collection is JARVIS_WL_LOCAL else JARVIS_WL_LOCAL
+    _save_guild_wl_users(fake_users, blocked_users, local_users)
     collection.clear()
     collection.update(updated)
 
@@ -806,11 +810,27 @@ def _is_guild_wl_blocked(user_id, guild_id):
     return str(user_id) != str(OWNER_ID) and str(user_id) in JARVIS_WL_BLOCKED.get(str(guild_id), set())
 
 
+def _is_jarvis_whitelisted_here(user_id, guild_id):
+    user_id, guild_id = str(user_id), str(guild_id)
+    return user_id in JARVIS_WHITELIST or user_id in JARVIS_WL_LOCAL.get(guild_id, set())
+
+
+def _has_jarvis_access(user_id, guild_id):
+    user_id, guild_id = str(user_id), str(guild_id)
+    return user_id == str(OWNER_ID) or (
+        not _is_guild_wl_blocked(user_id, guild_id)
+        and _is_jarvis_whitelisted_here(user_id, guild_id)
+    )
+
+
 def _can_bardear(user_id, guild_id):
     user_id, guild_id = str(user_id), str(guild_id)
     return (
         not _is_guild_wl_blocked(user_id, guild_id)
-        and (user_id in JARVIS_WHITELIST or user_id in JARVIS_WL_FAKE.get(guild_id, set()))
+        and (
+            _is_jarvis_whitelisted_here(user_id, guild_id)
+            or user_id in JARVIS_WL_FAKE.get(guild_id, set())
+        )
     )
 
 
@@ -3933,7 +3953,7 @@ def guard_sanction(ctx, t, verb, need_member=False, hierarchy=True):
         raise JarvisError('No puedo hacerle eso al dueno del servidor.')
     if str(t.id) == str(OWNER_ID):
         raise JarvisError(f'No puedo {verb} al owner del bot.')
-    if str(ctx.author.id) != OWNER_ID and str(t.id) in JARVIS_WHITELIST:
+    if str(ctx.author.id) != OWNER_ID and _is_jarvis_whitelisted_here(t.id, ctx.guild.id):
         raise JarvisError(f'No puedo {verb} a {t.name}: esta protegido (owner/whitelist).')
     if need_member and t.member is None:
         raise JarvisError(f'{t.name} ya no esta en el servidor.')
@@ -4888,6 +4908,7 @@ async def act_whitelist_show(ctx, intent):
     visible_users = set(JARVIS_WHITELIST)
     if ctx.guild is not None:
         visible_users.update(JARVIS_WL_FAKE.get(str(ctx.guild.id), set()))
+        visible_users.update(JARVIS_WL_LOCAL.get(str(ctx.guild.id), set()))
     users = [
         f'<@{uid}> (`{uid}`)' + (
             f' - vence <t:{int(_wl_temporary[uid])}:R>' if uid in _wl_temporary else ''
@@ -5024,7 +5045,7 @@ def build_help_embed():
         inline=False,
     )
     embed.add_field(name='Humor entre amigos', value='`>>bardealo @user` o `jarvis bardealo` — roast amistoso con humor y apodo temporal. `jarvis bardea a todos` — un solo roast general para el grupo, sin mencionar ni cambiar el apodo de nadie.', inline=False)
-    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis dale whitelist f @user` / `jarvis quita whitelist f @user` — whitelist falsa: bardeo, apodo propio y solicitud de rol seguro con aprobación del owner.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
+    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis activa la whitelist de @user en el servidor <ID>` — acceso local solo para ese servidor (solo owner).\n`jarvis dale whitelist f @user` / `jarvis quita whitelist f @user` — whitelist falsa: bardeo, apodo propio y solicitud de rol seguro con aprobación del owner.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
     embed.add_field(name='Voice Jail', value='`/voicejail` `/voicejailstatus` `/voicejailremove` `/voicejailclear`', inline=False)
     embed.add_field(name='Anti-spam', value='`/borrar_mensajes_persona` — Borra automaticamente los mensajes futuros de alguien', inline=False)
     embed.add_field(name='Backups', value='`/save` — Guardar canales, privacidad/permisos, roles y sus miembros\n`/restore` — Restaurar canales, permisos y asignaciones de roles desde el .json', inline=False)
@@ -6403,7 +6424,7 @@ def antiraid_active(guild_id):
 
 def antiraid_exempt(member):
     """Gente que el anti-raid nunca toca: bots, owner, whitelist de Jarvis, admins y moderadores."""
-    if member.bot or str(member.id) == str(OWNER_ID) or str(member.id) in JARVIS_WHITELIST:
+    if member.bot or str(member.id) == str(OWNER_ID) or _is_jarvis_whitelisted_here(member.id, member.guild.id):
         return True
     if member.id == member.guild.owner_id:
         return True
@@ -7107,15 +7128,15 @@ def antiraid_regex_intent(text, nwords):
 antiraid_group = app_commands.Group(name='antiraid', description='Sistema anti-raid', guild_only=True)
 
 
-def ar_can_manage(user):
-    if str(user.id) == str(OWNER_ID) or str(user.id) in JARVIS_WHITELIST:
+def ar_can_manage(user, guild_id):
+    if str(user.id) == str(OWNER_ID) or _is_jarvis_whitelisted_here(user.id, guild_id):
         return True
     p = user.guild_permissions
     return bool(p.administrator or p.manage_guild)
 
 
 async def ar_slash(interaction, fn):
-    if not ar_can_manage(interaction.user):
+    if not ar_can_manage(interaction.user, interaction.guild_id):
         return await interaction.response.send_message(
             'Necesitas el permiso **Manage Server** (o estar en la whitelist de Jarvis) para usar el anti-raid.', ephemeral=True)
     try:
@@ -7212,7 +7233,7 @@ async def ar_slash_config(
     if menciones is not None: changes.append(('mention_limit', menciones))
     if lockdown_minutos is not None: changes.append(('lockdown_secs', lockdown_minutos * 60))
     if not changes:
-        if not ar_can_manage(interaction.user):
+        if not ar_can_manage(interaction.user, interaction.guild_id):
             return await interaction.response.send_message('No tienes permisos.', ephemeral=True)
         return await interaction.response.send_message('Indica al menos un ajuste. Usa `/antiraid estado` para ver los actuales.', ephemeral=True)
     await ar_slash(interaction, lambda: ar_apply_settings(interaction.guild, changes))
@@ -7458,55 +7479,6 @@ async def blacklist_slash_list(interaction: discord.Interaction):
     await interaction.response.send_message(
         embed=simple_embed('Blacklist global del bot', '\n'.join(lines)[:4000] or 'La blacklist está vacía.', 0xe74c3c),
         ephemeral=True,
-    )
-
-
-@client.tree.command(
-    name='prohibir_persona',
-    description='Desactivar el acceso de whitelist de Jarvis a alguien en este servidor',
-)
-@app_commands.guild_only()
-@app_commands.describe(
-    usuario='Miembro con whitelist real al que se le bloqueará Jarvis',
-    prohibir='Activado: bloquear aquí. Desactivado: quitar el bloqueo de este servidor',
-)
-async def slash_prohibir_persona(
-    interaction: discord.Interaction,
-    usuario: discord.Member,
-    prohibir: bool = True,
-):
-    if str(interaction.user.id) != str(OWNER_ID):
-        return await interaction.response.send_message(
-            'Solo el owner del bot puede cambiar la whitelist por servidor.', ephemeral=True,
-        )
-    if str(usuario.id) == str(OWNER_ID) or (client.user and usuario.id == client.user.id):
-        return await interaction.response.send_message(
-            'No puedo bloquear al owner del bot ni al propio bot.', ephemeral=True,
-        )
-    guild_id = str(interaction.guild_id)
-    user_id = str(usuario.id)
-    if prohibir and user_id not in JARVIS_WHITELIST:
-        return await interaction.response.send_message(
-            'Esa persona no tiene whitelist real global para bloquear.', ephemeral=True,
-        )
-    if prohibir == (user_id in JARVIS_WL_BLOCKED.get(guild_id, set())):
-        state = 'ya está bloqueada' if prohibir else 'no tiene un bloqueo activo'
-        return await interaction.response.send_message(
-            f'{usuario.mention} {state} en este servidor.', ephemeral=True,
-        )
-    try:
-        _set_guild_wl_user(JARVIS_WL_BLOCKED, guild_id, user_id, prohibir)
-    except OSError as error:
-        return await interaction.response.send_message(
-            f'No pude guardar el cambio: {short_error(error)}', ephemeral=True,
-        )
-    result = (
-        f'{usuario.mention} ya no puede usar Jarvis en este servidor. '
-        'Su whitelist sigue activa en los demás servidores.'
-        if prohibir else f'{usuario.mention} ya puede volver a usar Jarvis en este servidor.'
-    )
-    await interaction.response.send_message(
-        result, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
     )
 
 
@@ -8571,6 +8543,75 @@ async def _create_scheduled_jarvis_action(ctx, intent, schedule):
 # ============================================================================
 # JARVIS MAIN HANDLER
 # ============================================================================
+async def handle_server_whitelist_jarvis(message, text):
+    normalized_text = normalize_for_compare(text)
+    if not (
+        re.search(r'\b(?:activa\w*|habilita\w*|enciende\w*)\b', normalized_text)
+        and re.search(r'\b(?:whitelist|lista\s+blanca)\b', normalized_text)
+        and re.search(r'\b(?:sv|server|servidor|guild)\b', normalized_text)
+    ):
+        return False
+
+    if str(message.author.id) != str(OWNER_ID):
+        await message.reply('Solo el owner del bot puede cambiar la whitelist por servidor.')
+        return True
+
+    mention_ids = set(re.findall(r'<@!?(\d{15,21})>', text))
+    user_ids = list(dict.fromkeys(
+        str(user.id) for user in message.mentions
+        if str(user.id) in mention_ids and (not client.user or user.id != client.user.id)
+    ))
+    if len(user_ids) != 1:
+        await message.reply('Menciona a una sola persona para activarle el acceso local de Jarvis.')
+        return True
+
+    without_mentions = re.sub(r'<@!?\d{15,21}>', ' ', text)
+    guild_ids = list(dict.fromkeys(re.findall(r'(?<!\d)\d{17,20}(?!\d)', without_mentions)))
+    if len(guild_ids) != 1:
+        await message.reply('Incluye el ID de un solo servidor. Ejemplo: `jarvis activa la whitelist de @usuario en el servidor 123456789012345678`.')
+        return True
+
+    guild_id, user_id = guild_ids[0], user_ids[0]
+    target_guild = client.get_guild(int(guild_id))
+    if target_guild is None:
+        await message.reply(f'No encontré el servidor `{guild_id}` o el bot no está dentro.')
+        return True
+    if user_id == str(OWNER_ID):
+        await message.reply('El owner ya tiene acceso a Jarvis en todos los servidores.')
+        return True
+    if client.user and user_id == str(client.user.id):
+        await message.reply('No puedo añadir al propio bot a la whitelist.')
+        return True
+    if _has_jarvis_access(user_id, guild_id):
+        await message.reply(
+            f'<@{user_id}> ya tiene acceso a Jarvis en **{target_guild.name}**.',
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return True
+
+    local_users = {gid: set(uids) for gid, uids in JARVIS_WL_LOCAL.items()}
+    blocked_users = {gid: set(uids) for gid, uids in JARVIS_WL_BLOCKED.items()}
+    local_users.setdefault(guild_id, set()).add(user_id)
+    blocked_users.get(guild_id, set()).discard(user_id)
+    if not blocked_users.get(guild_id):
+        blocked_users.pop(guild_id, None)
+    try:
+        _save_guild_wl_users(blocked_users=blocked_users, local_users=local_users)
+    except OSError as error:
+        await message.reply(f'No pude guardar el cambio: {short_error(error)}')
+        return True
+    JARVIS_WL_LOCAL.clear()
+    JARVIS_WL_LOCAL.update(local_users)
+    JARVIS_WL_BLOCKED.clear()
+    JARVIS_WL_BLOCKED.update(blocked_users)
+    await message.reply(
+        f'<@{user_id}> ya tiene acceso a Jarvis en **{target_guild.name}** (`{guild_id}`). '
+        'El cambio no afecta a los demás servidores.',
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return True
+
+
 async def handle_jarvis(message: discord.Message):
     match = JARVIS_TRIGGER.match(message.content)
     if not match or message.author.bot:
@@ -8580,6 +8621,9 @@ async def handle_jarvis(message: discord.Message):
     normalized_text = normalize_for_compare(text)
     if guild is None:
         return False
+
+    if await handle_server_whitelist_jarvis(message, text):
+        return True
 
     fake_wl_add_match = re.match(
         r'^\s*(?:dale|da|agrega|anade)\s+whitelist\s+(?:f|fake|falsa)\b',
@@ -8743,7 +8787,7 @@ async def handle_jarvis(message: discord.Message):
     ):
         await message.reply('Solo el owner del bot puede programar o administrar tareas de Jarvis.')
         return True
-    if str(message.author.id) not in JARVIS_WHITELIST:
+    if not _has_jarvis_access(message.author.id, guild.id):
         try:
             if text:
                 await answer_public_jarvis_question(message, text)
@@ -9572,7 +9616,7 @@ async def handle_command(message: discord.Message):
         embed.timestamp = datetime.now(timezone.utc)
         embed.add_field(name='Moderacion', value='`ban` `banid` `unban` `timeout` `untimeout` `warn` `purge`', inline=False)
         embed.add_field(name='Utilidades', value='`ping` `gif` `sticker` `emoji` `quitar_icono` (quita 🩸 de los canales)\n`jarvis <pregunta>` - Asistente IA', inline=False)
-        embed.add_field(name='Slash (/)', value='`/rank` `/leaderboard` `/setxpchannel` `/jarvis_conocimiento` `/poll` `/giveaway` `/gend` `/greroll`\n`/remind` `/reminders` `/remindcancel`\n`/warns` `/clearwarns` `/setmodlog` `/auditoria`\n`/regla_apodo` `/quitar_regla` (`/quitar_regla_apodo`) `/show_logs`\n`/denegar_permisos` `/activar_permisos` (Discord nativo o MB; solo owner) `/prohibir_persona` (whitelist de Jarvis por servidor)\n`/voicejail` `/voicejailstatus` `/voicejailremove` `/voicejailclear`\n`/say` `/sayshow` `/mix`\n`/borrar_mensajes_persona` `/save` `/restore`\n`/antiraid` (activar, desactivar, estado, logs, lockdown, config)\n`/antialt` (activar, desactivar, estado, permitir, quitar_permiso)', inline=False)
+        embed.add_field(name='Slash (/)', value='`/rank` `/leaderboard` `/setxpchannel` `/jarvis_conocimiento` `/poll` `/giveaway` `/gend` `/greroll`\n`/remind` `/reminders` `/remindcancel`\n`/warns` `/clearwarns` `/setmodlog` `/auditoria`\n`/regla_apodo` `/quitar_regla` (`/quitar_regla_apodo`) `/show_logs`\n`/denegar_permisos` `/activar_permisos` (Discord nativo o MB; solo owner)\n`/voicejail` `/voicejailstatus` `/voicejailremove` `/voicejailclear`\n`/say` `/sayshow` `/mix`\n`/borrar_mensajes_persona` `/save` `/restore`\n`/antiraid` (activar, desactivar, estado, logs, lockdown, config)\n`/antialt` (activar, desactivar, estado, permitir, quitar_permiso)', inline=False)
         embed.add_field(name='Jarvis IA', value='`jarvis crea un canal ...` `jarvis borra el rol ...` `jarvis banea a ese ...`\nGestiono canales, roles, moderacion y mas con lenguaje natural. Prueba `jarvis ayuda`.', inline=False)
         if is_owner:
             embed.add_field(name='Admin (solo owner)', value='`server` `add` `members` `invite` `unbanowner` `syncslash`\n`>>syncslash` — Sincronizar los slash commands en este servidor\n`nivel @usuario <nivel>` — Asignar nivel manualmente\n`desactivar` — Activar/desactivar autorespuestas', inline=False)
@@ -11363,7 +11407,7 @@ async def afk_disconnect(guild, member=None):
     vc = guild.voice_client
     if vc and vc.is_connected():
         member_channel = voice_channel_of(member) if member is not None else None
-        if member is not None and not ar_can_manage(member) and (
+        if member is not None and not ar_can_manage(member, guild.id) and (
             member_channel is None or member_channel.id != vc.channel.id
         ):
             raise JarvisError('Entra al canal de voz donde estoy para desconectarme.')
@@ -11515,7 +11559,7 @@ def build_help_embed():
 
 # ------------------------------------------------------------------ slash commands --
 async def _afk_slash(interaction, fn):
-    if not ar_can_manage(interaction.user):
+    if not ar_can_manage(interaction.user, interaction.guild_id):
         return await interaction.response.send_message(
             'Necesitas el permiso **Manage Server** (o estar en la whitelist de Jarvis) para usar esto.', ephemeral=True)
     try:
@@ -11533,7 +11577,7 @@ try:
     @app_commands.guild_only()
     @app_commands.describe(canal='Canal de voz (omitir = el canal en el que estas)')
     async def slash_connect(interaction: discord.Interaction, canal: Union[discord.VoiceChannel, discord.StageChannel] = None):
-        if not ar_can_manage(interaction.user):
+        if not ar_can_manage(interaction.user, interaction.guild_id):
             return await interaction.response.send_message(
                 'Necesitas el permiso **Manage Server** (o estar en la whitelist de Jarvis) para usar esto.', ephemeral=True)
         ch = canal or voice_channel_of(interaction.user)
@@ -11553,7 +11597,7 @@ try:
     @client.tree.command(name='disconnect', description='Desconecta al bot de voz y cancela el modo AFK')
     @app_commands.guild_only()
     async def slash_disconnect(interaction: discord.Interaction):
-        if not ar_can_manage(interaction.user):
+        if not ar_can_manage(interaction.user, interaction.guild_id):
             return await interaction.response.send_message(
                 'Necesitas el permiso **Manage Server** (o estar en la whitelist de Jarvis) para usar esto.', ephemeral=True)
         try:
