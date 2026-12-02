@@ -8640,7 +8640,7 @@ async def handle_jarvis(message: discord.Message):
         )
         await message.reply(
             embed=simple_embed(
-                'Añadido a Whitelist falsa' if adding else 'Quitado de Whitelist falsa',
+                'Añadido a la whitelist' if adding else 'Quitado de la whitelist',
                 '\n'.join(f'{label} {action_text}' for label in labels),
                 0x2ecc71 if adding else 0xe67e22,
             )
