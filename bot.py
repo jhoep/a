@@ -5045,7 +5045,7 @@ def build_help_embed():
         inline=False,
     )
     embed.add_field(name='Humor entre amigos', value='`>>bardealo @user` o `jarvis bardealo` — roast amistoso con humor y apodo temporal. `jarvis bardea a todos` — un solo roast general para el grupo, sin mencionar ni cambiar el apodo de nadie.', inline=False)
-    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis activa la whitelist de @user en el servidor <ID>` — acceso local solo para ese servidor (solo owner).\n`jarvis dale whitelist f @user` / `jarvis quita whitelist f @user` — whitelist falsa: bardeo, apodo propio y solicitud de rol seguro con aprobación del owner.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
+    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis dale whitelist a @user en el servidor <ID>` — acceso local solo para ese servidor (solo owner).\n`jarvis dale whitelist f @user` / `jarvis quita whitelist f @user` — whitelist falsa: bardeo, apodo propio y solicitud de rol seguro con aprobación del owner.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
     embed.add_field(name='Voice Jail', value='`/voicejail` `/voicejailstatus` `/voicejailremove` `/voicejailclear`', inline=False)
     embed.add_field(name='Anti-spam', value='`/borrar_mensajes_persona` — Borra automaticamente los mensajes futuros de alguien', inline=False)
     embed.add_field(name='Backups', value='`/save` — Guardar canales, privacidad/permisos, roles y sus miembros\n`/restore` — Restaurar canales, permisos y asignaciones de roles desde el .json', inline=False)
@@ -8546,7 +8546,10 @@ async def _create_scheduled_jarvis_action(ctx, intent, schedule):
 async def handle_server_whitelist_jarvis(message, text):
     normalized_text = normalize_for_compare(text)
     if not (
-        re.search(r'\b(?:activa\w*|habilita\w*|enciende\w*)\b', normalized_text)
+        re.search(
+            r'\b(?:activa\w*|habilita\w*|enciende\w*|dale|da|agrega\w*|anade\w*|pon\w*|mete\w*)\b',
+            normalized_text,
+        )
         and re.search(r'\b(?:whitelist|lista\s+blanca)\b', normalized_text)
         and re.search(r'\b(?:sv|server|servidor|guild)\b', normalized_text)
     ):
