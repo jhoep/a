@@ -5024,7 +5024,7 @@ def build_help_embed():
         inline=False,
     )
     embed.add_field(name='Humor entre amigos', value='`>>bardealo @user` o `jarvis bardealo` — roast amistoso con humor y apodo temporal. `jarvis bardea a todos` — un solo roast general para el grupo, sin mencionar ni cambiar el apodo de nadie.', inline=False)
-    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis dale whitelist f @user` — whitelist falsa: bardeo, apodo propio y solicitud de rol seguro con aprobación del owner.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
+    embed.add_field(name='Whitelist / Blacklist', value='`jarvis anade a @user a la whitelist` / `jarvis anade a @user a la whitelist por 2 horas` / `jarvis quita a @user de la whitelist` / `jarvis muestra la whitelist` (solo owner)\n`jarvis dale whitelist f @user` / `jarvis quita whitelist f @user` — whitelist falsa: bardeo, apodo propio y solicitud de rol seguro con aprobación del owner.\n`>>wl add @user 2h` tambien admite whitelist temporal.\n`/blacklist <ID o tag>` / `/blacklist_remove <ID o tag>` / `/blacklist_list` para la blacklist global del bot', inline=False)
     embed.add_field(name='Voice Jail', value='`/voicejail` `/voicejailstatus` `/voicejailremove` `/voicejailclear`', inline=False)
     embed.add_field(name='Anti-spam', value='`/borrar_mensajes_persona` — Borra automaticamente los mensajes futuros de alguien', inline=False)
     embed.add_field(name='Backups', value='`/save` — Guardar canales, privacidad/permisos, roles y sus miembros\n`/restore` — Restaurar canales, permisos y asignaciones de roles desde el .json', inline=False)
@@ -8581,13 +8581,18 @@ async def handle_jarvis(message: discord.Message):
     if guild is None:
         return False
 
-    fake_wl_match = re.match(
+    fake_wl_add_match = re.match(
         r'^\s*(?:dale|da|agrega|anade)\s+whitelist\s+(?:f|fake|falsa)\b',
         normalized_text,
     )
-    if fake_wl_match:
+    fake_wl_remove_match = re.match(
+        r'^\s*(?:quita|quitar|saca|sacar|remueve|remover)\b'
+        r'(?=.*\bwhitelist\s+(?:f|fake|falsa)\b)',
+        normalized_text,
+    )
+    if fake_wl_add_match or fake_wl_remove_match:
         if str(message.author.id) != str(OWNER_ID):
-            await message.reply('Solo el owner del bot puede asignar una whitelist falsa.')
+            await message.reply('Solo el owner del bot puede cambiar la whitelist falsa.')
             return True
         user_ids = list(dict.fromkeys(a or b for a, b in REF_RE.findall(message.content)))
         if not user_ids and message.reference:
@@ -8600,18 +8605,45 @@ async def handle_jarvis(message: discord.Message):
             if replied is not None:
                 user_ids = [str(replied.author.id)]
         if not user_ids:
-            await message.reply('Menciona a la persona, responde a su mensaje o incluye su ID. Ejemplo: `jarvis dale whitelist f @usuario`.')
+            await message.reply(
+                'Menciona a la persona, responde a su mensaje o incluye su ID. '
+                'Ejemplos: `jarvis dale whitelist f @usuario` o `jarvis quita whitelist f @usuario`.'
+            )
             return True
+        user_ids = user_ids[:20]
+        adding = fake_wl_add_match is not None
+        if not adding:
+            active_users = JARVIS_WL_FAKE.get(str(guild.id), set())
+            missing_users = [uid for uid in user_ids if uid not in active_users]
+            if missing_users:
+                await message.reply(
+                    f'{", ".join(f"<@{uid}>" for uid in missing_users)} '
+                    'no tiene whitelist falsa activa en este servidor.'
+                )
+                return True
         try:
-            for user_id in user_ids[:20]:
-                _set_guild_wl_user(JARVIS_WL_FAKE, guild.id, user_id, True)
+            for user_id in user_ids:
+                _set_guild_wl_user(JARVIS_WL_FAKE, guild.id, user_id, adding)
         except OSError as error:
-            await message.reply(f'No pude guardar la whitelist falsa: {short_error(error)}')
+            action = 'guardar' if adding else 'actualizar'
+            await message.reply(f'No pude {action} la whitelist falsa: {short_error(error)}')
             return True
+        labels = []
+        for user_id in user_ids:
+            user = guild.get_member(int(user_id)) or client.get_user(int(user_id))
+            name = getattr(user, 'display_name', None) or getattr(user, 'name', None) or f'<@{user_id}>'
+            labels.append(f'**{name}** (`{user_id}`)')
+        action_text = (
+            'ahora puede usar las funciones de whitelist falsa de Jarvis en este servidor.'
+            if adding else
+            'ya no puede usar las funciones de whitelist falsa de Jarvis en este servidor.'
+        )
         await message.reply(
-            f'Whitelist falsa asignada a {", ".join(f"<@{uid}>" for uid in user_ids[:20])} '
-            'en este servidor. Permite bardear, cambiar su propio apodo y pedir roles seguros '
-            'que solo el owner puede aprobar.'
+            embed=simple_embed(
+                'Añadido a Whitelist falsa' if adding else 'Quitado de Whitelist falsa',
+                '\n'.join(f'{label} {action_text}' for label in labels),
+                0x2ecc71 if adding else 0xe67e22,
+            )
         )
         return True
 
